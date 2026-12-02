@@ -40,6 +40,7 @@ import { wordDiff } from './lib/diff'
   import CommentsPanel from './components/CommentsPanel.svelte'
   import {
     addCommentToDoc,
+    expandCommentRangeOutsideDelimiters,
     addReplyToDoc,
     deleteCommentFromDoc,
     deleteReplyFromDoc,
@@ -2093,10 +2094,12 @@ import { wordDiff } from './lib/diff'
   function prepareCommentDraftFromSelection(openedPanel = false, autoFocus = false) {
     if (!currentPath || isCurrentHtml || !editor) return null
     const sel = editor.view.state.selection.main
-    const from = Math.min(sel.from, sel.to)
-    const to = Math.max(sel.from, sel.to)
-    if (from >= to) return null
-    const snippet = editor.view.state.doc.sliceString(from, to)
+    const rawFrom = Math.min(sel.from, sel.to)
+    const rawTo = Math.max(sel.from, sel.to)
+    if (rawFrom >= rawTo) return null
+    const docText = editor.view.state.doc.toString()
+    const { from, to } = expandCommentRangeOutsideDelimiters(docText, rawFrom, rawTo)
+    const snippet = docText.slice(from, to)
     if (!snippet.trim()) return null
     const line = editor.view.state.doc.lineAt(from).number
     return { from, to, snippet, line, openedPanel, autoFocus }
@@ -2129,10 +2132,12 @@ import { wordDiff } from './lib/diff'
   function openCommentDraft() {
     if (!currentPath || isCurrentHtml || !editor) return
     const sel = editor.view.state.selection.main
-    const from = Math.min(sel.from, sel.to)
-    const to = Math.max(sel.from, sel.to)
+    const rawFrom = Math.min(sel.from, sel.to)
+    const rawTo = Math.max(sel.from, sel.to)
+    const docText = editor.view.state.doc.toString()
+    const { from, to } = expandCommentRangeOutsideDelimiters(docText, rawFrom, rawTo)
     const line = editor.view.state.doc.lineAt(from).number
-    const snippet = from < to ? editor.view.state.doc.sliceString(from, to) : ''
+    const snippet = from < to ? docText.slice(from, to) : ''
     const openedPanel = commentDraft ? commentDraft.openedPanel : rightPanel !== 'comments'
     rightPanel = 'comments'
     commentDraft = { from, to, snippet, line, openedPanel, autoFocus: true }

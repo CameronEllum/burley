@@ -437,6 +437,251 @@ function collectRawTagRanges(doc: string): TextRange[] {
   return ranges
 }
 
+function isWordChar(ch: string | undefined): boolean {
+  return !!ch && /[a-zA-Z0-9_]/.test(ch)
+}
+
+function collectFormattingSpans(doc: string): TextRange[] {
+  const spans: TextRange[] = []
+  const fencedRanges: TextRange[] = []
+  let pos = 0
+  let fenceChar = ''
+  let fenceLen = 0
+  let fenceStart = -1
+
+  // 1. Collect fenced code blocks (``` or ~~~) so inline scanning skips them.
+  while (pos <= doc.length) {
+    const nl = doc.indexOf('\n', pos)
+    const lineEnd = nl === -1 ? doc.length : nl
+    const line = doc.slice(pos, lineEnd)
+    const trimmed = line.replace(/^ {0,3}/, '')
+    const m = /^(`{3,}|~{3,})/.exec(trimmed)
+    if (m) {
+      const ch = m[1][0]
+      const len = m[1].length
+      if (!fenceChar) {
+        fenceChar = ch
+        fenceLen = len
+        fenceStart = pos
+      } else if (ch === fenceChar && len >= fenceLen && trimmed.slice(len).trim() === '') {
+        const block = { from: fenceStart, to: lineEnd }
+        spans.push(block)
+        fencedRanges.push(block)
+        fenceChar = ''
+        fenceLen = 0
+        fenceStart = -1
+      }
+    }
+    if (nl === -1) break
+    pos = nl + 1
+  }
+  if (fenceChar && fenceStart >= 0) {
+    const block = { from: fenceStart, to: doc.length }
+    spans.push(block)
+    fencedRanges.push(block)
+  }
+
+  // 2. Scan non-fenced lines for backticks, inline math, links/color spans, and emphasis/strike/highlight.
+  let fenceIdx = 0
+  pos = 0
+  while (pos <= doc.length) {
+    const nl = doc.indexOf('\n', pos)
+    const lineEnd = nl === -1 ? doc.length : nl
+    while (fenceIdx < fencedRanges.length && fencedRanges[fenceIdx].to < pos) fenceIdx++
+    const inFence =
+      fenceIdx < fencedRanges.length &&
+      pos >= fencedRanges[fenceIdx].from &&
+      pos <= fencedRanges[fenceIdx].to
+
+    if (!inFence && lineEnd > pos) {
+      const line = doc.slice(pos, lineEnd)
+      const openDelims = new Map<string, number[]>()
+
+      let i = 0
+      while (i < line.length) {
+        const ch = line[i]
+        if (ch === '\\') {
+          i += 2
+          continue
+        }
+
+        // Backtick inline code span: `...` or ``...``
+        if (ch === '`') {
+          let run = 1
+          while (i + run < line.length && line[i + run] === '`') run++
+          let j = i + run
+          let closeStart = -1
+          while (j < line.length) {
+            if (line[j] === '`') {
+              let closeRun = 1
+              while (j + closeRun < line.length && line[j + closeRun] === '`') closeRun++
+              if (closeRun === run) {
+                closeStart = j
+                break
+              }
+              j += closeRun
+            } else {
+              j++
+            }
+          }
+          if (closeStart !== -1) {
+            spans.push({ from: pos + i, to: pos + closeStart + run })
+            i = closeStart + run
+            continue
+          }
+          i += run
+          continue
+        }
+
+        // Inline math: $$...$$ or $...$
+        if (ch === '$') {
+          if (line[i + 1] === '$') {
+            const close = line.indexOf('$$', i + 2)
+            if (close > i + 2) {
+              spans.push({ from: pos + i, to: pos + close + 2 })
+              i = close + 2
+              continue
+            }
+          } else if (i + 1 < line.length && !/\s/.test(line[i + 1])) {
+            let j = i + 1
+            let close = -1
+            while (j < line.length) {
+              if (line[j] === '\\') {
+                j += 2
+                continue
+              }
+              if (line[j] === '$' && line[j + 1] !== '$' && !/\s/.test(line[j - 1])) {
+                close = j
+                break
+              }
+              j++
+            }
+            if (close > i + 1 && !/\d/.test(line[close + 1] ?? '')) {
+              spans.push({ from: pos + i, to: pos + close + 1 })
+              i = close + 1
+              continue
+            }
+          }
+        }
+
+        // Links, images, and color spans: ![...](...), [...](...), [...]{...}
+        if (ch === '[' || (ch === '!' && line[i + 1] === '[')) {
+          const bracketStart = ch === '!' ? i + 1 : i
+          let j = bracketStart + 1
+          let closeBracket = -1
+          while (j < line.length) {
+            if (line[j] === '\\') {
+              j += 2
+              continue
+            }
+            if (line[j] === '`') {
+              let run = 1
+              while (j + run < line.length && line[j + run] === '`') run++
+              j += run
+              continue
+            }
+            if (line[j] === ']') {
+              closeBracket = j
+              break
+            }
+            j++
+          }
+          if (closeBracket > bracketStart + 1) {
+            const next = line[closeBracket + 1]
+            if (next === '(' || next === '{') {
+              const closeChar = next === '(' ? ')' : '}'
+              let k = closeBracket + 2
+              while (k < line.length) {
+                if (line[k] === '\\') {
+                  k += 2
+                  continue
+                }
+                if (line[k] === closeChar) {
+                  spans.push({ from: pos + i, to: pos + k + 1 })
+                  break
+                }
+                k++
+              }
+            }
+          }
+        }
+
+        // Emphasis, bold, strikethrough, highlight: ***, **, *, ___, __, _, ~~, ==
+        if (ch === '*' || ch === '_' || ch === '~' || ch === '=') {
+          let run = 1
+          while (i + run < line.length && line[i + run] === ch) run++
+          const isTildeOrEq = ch === '~' || ch === '='
+          if ((!isTildeOrEq && run <= 3) || (isTildeOrEq && run === 2)) {
+            const token = ch.repeat(run)
+            const prevChar = i > 0 ? line[i - 1] : undefined
+            const nextChar = line[i + run]
+            const canClose =
+              !!prevChar &&
+              !/\s/.test(prevChar) &&
+              (ch !== '_' || !isWordChar(nextChar))
+            const canOpen =
+              !!nextChar &&
+              !/\s/.test(nextChar) &&
+              (ch !== '_' || !isWordChar(prevChar))
+
+            const stack = openDelims.get(token)
+            if (canClose && stack && stack.length > 0) {
+              const openIdx = stack.pop()!
+              spans.push({ from: pos + openIdx, to: pos + i + run })
+              i += run
+              continue
+            }
+            if (canOpen) {
+              if (!stack) openDelims.set(token, [i])
+              else stack.push(i)
+              i += run
+              continue
+            }
+          }
+          i += run
+          continue
+        }
+
+        i++
+      }
+    }
+
+    if (nl === -1) break
+    pos = nl + 1
+  }
+
+  return spans
+}
+
+export function expandCommentRangeOutsideDelimiters(
+  doc: string,
+  rawFrom: number,
+  rawTo: number,
+): { from: number; to: number } {
+  let from = Math.max(0, Math.min(rawFrom, doc.length))
+  let to = Math.max(from, Math.min(rawTo, doc.length))
+  const wasEmpty = from === to
+  const spans = collectFormattingSpans(doc)
+
+  for (let pass = 0; pass < 8; pass++) {
+    let changed = false
+    for (const span of spans) {
+      if (from > span.from && from < span.to) {
+        from = span.from
+        changed = true
+      }
+      if (!wasEmpty && to > span.from && to < span.to) {
+        to = span.to
+        changed = true
+      }
+    }
+    if (wasEmpty) to = from
+    if (!changed) break
+  }
+
+  return { from, to }
+}
+
 export function addCommentToDoc(
   doc: string,
   opts: {
@@ -449,9 +694,10 @@ export function addCommentToDoc(
   },
 ): { doc: string; id: string } {
   const tagRanges = collectRawTagRanges(doc)
-  let from = Math.max(0, Math.min(opts.from, doc.length))
-  let to = Math.max(from, Math.min(opts.to, doc.length))
-  const wasEmpty = from === to
+  const wasEmpty = opts.from === opts.to
+  const expanded = expandCommentRangeOutsideDelimiters(doc, opts.from, opts.to)
+  let from = expanded.from
+  let to = expanded.to
 
   for (const r of tagRanges) {
     if (from > r.from && from < r.to) {
