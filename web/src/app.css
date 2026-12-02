@@ -490,6 +490,9 @@ button {
   line-height: 1.55;
   tab-size: 2;
   color: var(--text-primary);
+  user-select: text;
+  cursor: text;
+  outline: none;
 }
 
 .cm-burley-source-code {

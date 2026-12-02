@@ -70,6 +70,66 @@ const mathRenderer: BlockRenderer = {
   },
 }
 
+function caretPointInside(root: HTMLElement, clientX: number, clientY: number): { node: Node; offset: number } | null {
+  const rect = root.getBoundingClientRect()
+  const x = Math.max(rect.left + 2, Math.min(clientX, rect.right - 2))
+  const y = Math.max(rect.top + 2, Math.min(clientY, rect.bottom - 2))
+  const doc = document as Document & {
+    caretPositionFromPoint?: (px: number, py: number) => { offsetNode: Node; offset: number } | null
+  }
+  if (typeof document.caretRangeFromPoint === 'function') {
+    const range = document.caretRangeFromPoint(x, y)
+    if (range && root.contains(range.startContainer)) {
+      return { node: range.startContainer, offset: range.startOffset }
+    }
+  } else if (typeof doc.caretPositionFromPoint === 'function') {
+    const pos = doc.caretPositionFromPoint(x, y)
+    if (pos && root.contains(pos.offsetNode)) {
+      return { node: pos.offsetNode, offset: pos.offset }
+    }
+  }
+  return null
+}
+
+function enableCodeTextSelection(pre: HTMLElement): void {
+  pre.tabIndex = -1
+  pre.addEventListener('mousedown', (event) => {
+    if (event.button !== 0) return
+    const view = getActiveView()
+    if (view && !view.state.selection.main.empty) {
+      view.dispatch({ selection: { anchor: view.state.selection.main.head } })
+    }
+    const anchor = caretPointInside(pre, event.clientX, event.clientY)
+    if (!anchor) return
+    event.preventDefault()
+    window.getSelection()?.removeAllRanges()
+    const downX = event.clientX
+    const downY = event.clientY
+    let dragMoved = false
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      if (!dragMoved && Math.hypot(moveEvent.clientX - downX, moveEvent.clientY - downY) <= 2) {
+        return
+      }
+      if (!dragMoved) {
+        dragMoved = true
+        pre.focus({ preventScroll: true })
+      }
+      const focus = caretPointInside(pre, moveEvent.clientX, moveEvent.clientY)
+      if (!focus) return
+      window.getSelection()?.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset)
+    }
+
+    const onMouseUp = () => {
+      document.removeEventListener('mousemove', onMouseMove)
+      document.removeEventListener('mouseup', onMouseUp)
+    }
+
+    document.addEventListener('mousemove', onMouseMove)
+    document.addEventListener('mouseup', onMouseUp)
+  })
+}
+
 export const genericCodeRenderer: BlockRenderer = {
   render(ctx) {
     const pre = document.createElement('pre')
@@ -89,6 +149,7 @@ export const genericCodeRenderer: BlockRenderer = {
       code.textContent = ctx.code
     }
     pre.appendChild(code)
+    enableCodeTextSelection(pre)
     return pre
   },
 }

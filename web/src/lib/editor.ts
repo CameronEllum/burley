@@ -360,7 +360,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): EditorCo
     const winSel = window.getSelection()
     const anchorEl =
       winSel?.anchorNode instanceof Element ? winSel.anchorNode : winSel?.anchorNode?.parentElement
-    if (anchorEl?.closest('.cm-burley-table-widget')) {
+    if (anchorEl?.closest('.cm-burley-table-widget, .cm-burley-block')) {
       winSel?.removeAllRanges()
     }
     pointerDown = true
