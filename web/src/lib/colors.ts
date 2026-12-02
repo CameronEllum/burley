@@ -209,7 +209,7 @@ export function colorSpecToPresentation(
   }
 }
 
-const CELL_PREFIX_RE = /^\s*(\{([^{}\n]+)\})(?:\s+|$)/
+const CELL_PREFIX_RE = /^\s*(\{([^{}\n]+)\})\s*/
 
 export function extractCellColor(rawCell: string): {
   spec: ColorSpec | null
