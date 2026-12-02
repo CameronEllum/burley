@@ -2106,12 +2106,11 @@ import { wordDiff } from './lib/diff'
     if (rightPanel === 'comments') {
       commentDraft = null
       rightPanel = null
-      return
-    }
-    if (!currentPath || isCurrentHtml) return
-    rightPanel = 'comments'
-    if (!commentDraft) {
-      commentDraft = prepareCommentDraftFromSelection(false, true)
+    } else {
+      rightPanel = 'comments'
+      if (!commentDraft) {
+        commentDraft = prepareCommentDraftFromSelection(false, true)
+      }
     }
   }
 
@@ -3309,7 +3308,6 @@ import { wordDiff } from './lib/diff'
         class:on={commentsOpen}
         title="Comments panel (Alt+C to add comment)"
         aria-label="Toggle Comments panel"
-        disabled={!commentsOpen && (!currentPath || isCurrentHtml)}
         onclick={toggleComments}
       >
         <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
