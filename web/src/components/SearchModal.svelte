@@ -554,6 +554,8 @@
     font-weight: 700;
   }
   .file-name {
+    flex: 0 0 auto;
+    max-width: calc(100% - 32px);
     color: var(--text-primary);
     font-size: 13.5px;
     font-weight: 550;
@@ -573,6 +575,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     max-width: 40%;
+    min-width: 0;
     flex: 0 1 auto;
   }
   .grow {
