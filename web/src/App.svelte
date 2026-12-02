@@ -3635,6 +3635,7 @@ import { wordDiff } from './lib/diff'
                               openNoteInNewTab(favorite.path)
                             }
                           }}
+                          oncontextmenu={(event) => showContextMenu(event, favorite.path, favorite.isDir)}
                         >
                           {#if favorite.isDir}
                             <span class="favorite-pin favorite-folder-icon" aria-hidden="true">
@@ -3741,6 +3742,7 @@ import { wordDiff } from './lib/diff'
                                   openNoteInNewTab(item.path)
                                 }
                               }}
+                              oncontextmenu={(event) => showContextMenu(event, item.path, item.isDir)}
                             >
                               {#if item.isDir}
                                 <span class="favorite-pin favorite-folder-icon" aria-hidden="true">
