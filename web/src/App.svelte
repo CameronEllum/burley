@@ -3138,13 +3138,13 @@ import { wordDiff } from './lib/diff'
       return
     }
     const mod = event.ctrlKey || event.metaKey
-    if (!mod) return
+    if (!mod || event.defaultPrevented) return
     const key = event.key.toLowerCase()
     if (key === 's') {
       event.preventDefault()
       if (saveState === 'conflict') conflictOpen = true
       else void saveNow()
-    } else if (key === 'b' && !event.shiftKey) {
+    } else if ((key === 'b' || key === '\\') && !event.shiftKey) {
       event.preventDefault()
       toggleSidebar()
     } else if (key === 'r' && event.shiftKey) {

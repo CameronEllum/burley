@@ -50,6 +50,7 @@ import {
 import { luaCellsField, setLuaCellRunHandler } from './luaCells'
 import { runLuaCell } from './lua/runner'
 import { escapeElementKeymap } from './escape'
+import { formattingKeymap } from './formatting'
 import { spellcheckExclusions } from './spellcheck'
 import { slashCommands } from './slashCommands'
 import { zenFocusExtensions } from './zenFocus'
@@ -248,6 +249,7 @@ function markdownExtensions(
     zenCompartment.of([]),
     readOnlySelectionGuard,
     escapeElementKeymap,
+    formattingKeymap,
     readOnlyCompartment.of(readOnlyExtensions(readOnly)),
     keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
   ]
