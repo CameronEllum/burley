@@ -47,6 +47,22 @@
   const releasesUrl = $derived(`${repo}/releases`)
   const markdownFlavourUrl = $derived(`${repo}/blob/main/docs/markdown-flavour.md`)
 
+  let copiedFlavourUrl = $state(false)
+  let copiedFlavourTimer: ReturnType<typeof setTimeout> | null = null
+
+  async function copyFlavourUrl() {
+    try {
+      await navigator.clipboard.writeText(markdownFlavourUrl)
+      copiedFlavourUrl = true
+      if (copiedFlavourTimer) clearTimeout(copiedFlavourTimer)
+      copiedFlavourTimer = setTimeout(() => {
+        copiedFlavourUrl = false
+      }, 1500)
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
   type Tab = 'behaviour' | 'appearance' | 'filetypes' | 'agents' | 'about'
 
   const storedTab = localStorage.getItem('burley:settings-tab')
@@ -760,7 +776,28 @@
             <a href={bugUrl} target="_blank" rel="noopener noreferrer">Report a bug</a>
             <a href={featureUrl} target="_blank" rel="noopener noreferrer">Request a feature</a>
             <a href={releasesUrl} target="_blank" rel="noopener noreferrer">Releases</a>
-            <a href={markdownFlavourUrl} target="_blank" rel="noopener noreferrer">Markdown flavour</a>
+            <span class="about-link-with-copy">
+              <a href={markdownFlavourUrl} target="_blank" rel="noopener noreferrer">Markdown flavour</a>
+              <button
+                type="button"
+                class="about-copy-btn"
+                class:copied={copiedFlavourUrl}
+                title={copiedFlavourUrl ? 'Copied link' : 'Copy link to Markdown flavour'}
+                aria-label="Copy link to Markdown flavour"
+                onclick={() => void copyFlavourUrl()}
+              >
+                {#if copiedFlavourUrl}
+                  <svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true">
+                    <path d="M4.5 10.5l3.5 3.5 7.5-8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                {:else}
+                  <svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true">
+                    <rect x="7" y="7" width="9" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+                    <path d="M5 13H4.5A1.5 1.5 0 0 1 3 11.5v-7A1.5 1.5 0 0 1 4.5 3h7A1.5 1.5 0 0 1 13 4.5V5" fill="none" stroke="currentColor" stroke-width="1.5" />
+                  </svg>
+                {/if}
+              </button>
+            </span>
           </div>
 
           <h3>Credits</h3>
@@ -1198,6 +1235,29 @@
     border-bottom: 1px dotted currentColor;
   }
   .about-links a:hover {
+    color: var(--accent);
+  }
+  .about-link-with-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .about-copy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .about-copy-btn:hover {
+    background: var(--hover);
+    color: var(--text-primary);
+  }
+  .about-copy-btn.copied {
     color: var(--accent);
   }
   .about-credits {
