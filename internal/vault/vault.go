@@ -25,6 +25,14 @@ type Entry struct {
 	Children []Entry `json:"children,omitempty"`
 }
 
+// DirEntry represents an immediate subdirectory discovered during a shallow
+// scan, including its modification time (Unix milliseconds) for date-ordered
+// traversal.
+type DirEntry struct {
+	Path    string
+	ModTime int64
+}
+
 // FileData is the full content of a Markdown file plus the metadata needed for
 // optimistic concurrency (mod time + content hash).
 type FileData struct {

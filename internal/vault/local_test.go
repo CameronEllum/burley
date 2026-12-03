@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestVault(t *testing.T) (*LocalVault, string) {
@@ -326,5 +327,45 @@ func TestSymlinkEscapeRejected(t *testing.T) {
 	}
 	if _, err := v.Read(context.Background(), "link/secret.md"); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("symlink read err = %v, want ErrForbidden", err)
+	}
+}
+
+func TestScanDirShallowDatedOrdersMostRecentFirst(t *testing.T) {
+	v, dir := newTestVault(t)
+	if err := os.WriteFile(filepath.Join(dir, "root.md"), []byte("# Root\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"older", "middle", "newest"} {
+		sub := filepath.Join(dir, name)
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sub, "note.md"), []byte("# Note\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	if err := os.Chtimes(filepath.Join(dir, "older"), now.Add(-3*time.Hour), now.Add(-3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, "middle"), now.Add(-1*time.Hour), now.Add(-1*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, "newest"), now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	files, subdirs, err := v.ScanDirShallowDated(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Path != "root.md" {
+		t.Fatalf("files = %+v, want [root.md]", files)
+	}
+	if len(subdirs) != 3 {
+		t.Fatalf("subdirs = %+v, want 3", subdirs)
+	}
+	if subdirs[0].Path != "newest" || subdirs[1].Path != "middle" || subdirs[2].Path != "older" {
+		t.Fatalf("subdirs order = %+v, want [newest, middle, older]", subdirs)
 	}
 }

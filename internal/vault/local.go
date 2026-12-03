@@ -181,6 +181,21 @@ func (v *LocalVault) ScanFolder(ctx context.Context, relDir string, visit func(E
 // ScanDirShallow lists only the immediate enabled files and visible
 // subdirectories of relDir ("" for the vault root) without descending.
 func (v *LocalVault) ScanDirShallow(ctx context.Context, relDir string) ([]Entry, []string, error) {
+	files, dirs, err := v.ScanDirShallowDated(ctx, relDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	subdirs := make([]string, len(dirs))
+	for i, d := range dirs {
+		subdirs[i] = d.Path
+	}
+	return files, subdirs, nil
+}
+
+// ScanDirShallowDated lists only the immediate enabled files and visible
+// subdirectories of relDir ("" for the vault root) without descending.
+// Subdirectories are sorted from most recent modification time to oldest.
+func (v *LocalVault) ScanDirShallowDated(ctx context.Context, relDir string) ([]Entry, []DirEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -209,7 +224,7 @@ func (v *LocalVault) ScanDirShallow(ctx context.Context, relDir string) ([]Entry
 
 	types := v.enabledFileTypes(ctx)
 	var files []Entry
-	var subdirs []string
+	var subdirs []DirEntry
 	for _, de := range dirents {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -226,7 +241,14 @@ func (v *LocalVault) ScanDirShallow(ctx context.Context, relDir string) ([]Entry
 			if name == "node_modules" || name == "vendor" {
 				continue
 			}
-			subdirs = append(subdirs, rel)
+			var modTime int64
+			if fi, err := de.Info(); err == nil {
+				modTime = fi.ModTime().UnixMilli()
+			}
+			subdirs = append(subdirs, DirEntry{
+				Path:    rel,
+				ModTime: modTime,
+			})
 			continue
 		}
 		if !IsEnabledFile(name, types) {
@@ -244,6 +266,12 @@ func (v *LocalVault) ScanDirShallow(ctx context.Context, relDir string) ([]Entry
 			Size:    fi.Size(),
 		})
 	}
+	sort.Slice(subdirs, func(i, j int) bool {
+		if subdirs[i].ModTime != subdirs[j].ModTime {
+			return subdirs[i].ModTime > subdirs[j].ModTime
+		}
+		return strings.ToLower(subdirs[i].Path) < strings.ToLower(subdirs[j].Path)
+	})
 	return files, subdirs, nil
 }
 
