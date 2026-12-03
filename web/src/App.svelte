@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import fuzzysort from 'fuzzysort'
-  import { api, ConflictError, streamAgentChat, type AgentInfo, type AgentTestResult, type AppSettings, type Entry, type FavoriteGroup, type FileData, type FlatFile, type ReleaseInfo, type TreeResponse } from './lib/api'
+  import { api, ConflictError, streamAgentChat, type AgentInfo, type AgentTestResult, type AppSettings, type Entry, type FavoriteGroup, type FileData, type FlatFile, type ReleaseInfo, type TreeResponse, type TreeSyncProgress } from './lib/api'
   import { createEditor, type EditorController, type SelectionInfo } from './lib/editor'
   import { countWords, decodeForEditor, defaultFormat, encodeForSave, type TextFormat } from './lib/text'
   import { baseName, dirOf, formatBytes, formatFileName, isHtmlPath, isMarkdownPath, normalizeExplicitPath, openNoteInNewTab, stripMdExt } from './lib/paths'
@@ -79,7 +79,9 @@ import { wordDiff } from './lib/diff'
   let homeDir = $state('')
   let loading = $state(true)
   let treeComplete = $state(true)
+  let treeScanning = $state(false)
   let treeWarmed = $state(false)
+  let treeProgress = $state<TreeSyncProgress | null>(null)
   let treeCacheInfo = $state<{ entries: number; bytes: number; updatedAt: number } | null>(null)
   let loadError = $state('')
   let scopePath = $state<string | null>(null)
@@ -974,11 +976,22 @@ import { wordDiff } from './lib/diff'
     try {
       const response = await api.tree(undefined, refresh, since)
       if (requestId !== treeRequestId) return
+      if (response.progress !== undefined) treeProgress = response.progress
+      else if (response.done) treeProgress = null
+      if (response.cache !== undefined) treeCacheInfo = response.cache
+      treeScanning = !!response.scanning
+
       if (response.unchanged) {
         treeVersion = response.version ?? treeVersion
         treeComplete = response.done
         if (response.done) treeWarmed = false
         loading = false
+        if (!response.done) {
+          treePollTimer = setTimeout(() => {
+            treePollTimer = null
+            void refreshTree(false, true, treeVersion)
+          }, 250)
+        }
         return
       }
       if (response.delta) {
@@ -991,6 +1004,12 @@ import { wordDiff } from './lib/diff'
           scopePath = null
           localStorage.removeItem(SCOPE_KEY)
         }
+        if (!response.done) {
+          treePollTimer = setTimeout(() => {
+            treePollTimer = null
+            void refreshTree(false, true, treeVersion)
+          }, 250)
+        }
         return
       }
       treeVersion = response.version ?? 0
@@ -1000,7 +1019,6 @@ import { wordDiff } from './lib/diff'
       if (response.home !== undefined) homeDir = response.home
       treeComplete = response.done
       treeWarmed = !!response.warmed && !response.done
-      if (response.cache !== undefined) treeCacheInfo = response.cache
       loadError = response.error ?? ''
       loading = false
       if (scopePath && !findFolder(tree, scopePath)) {
@@ -1010,7 +1028,7 @@ import { wordDiff } from './lib/diff'
       if (!response.done) {
         treePollTimer = setTimeout(() => {
           treePollTimer = null
-          void refreshTree(false, true)
+          void refreshTree(false, true, treeVersion)
         }, 250)
       }
     } catch (err) {
@@ -1019,6 +1037,27 @@ import { wordDiff } from './lib/diff'
       flash(loadError, true)
       loading = false
       treeComplete = true
+      treeScanning = false
+    }
+  }
+
+  async function cancelTreeScan() {
+    if (treePollTimer) {
+      clearTimeout(treePollTimer)
+      treePollTimer = null
+    }
+    try {
+      const response = await api.cancelTreeScan()
+      treeVersion = response.version ?? treeVersion
+      tree = response.tree
+      files = response.files
+      treeComplete = response.done
+      treeScanning = !!response.scanning
+      treeWarmed = !!response.warmed && !response.done
+      treeProgress = response.progress ?? null
+      if (response.cache !== undefined) treeCacheInfo = response.cache
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err), true)
     }
   }
 
@@ -3806,13 +3845,36 @@ import { wordDiff } from './lib/diff'
           <span>{files.length} note{files.length === 1 ? '' : 's'}</span>
           <span class="grow"></span>
           {#if !treeComplete}
-            <span
-              class="tree-scanning"
-              title={treeWarmed
-                ? 'Loaded from .burley/tree-cache.bin — reconciling changes in the background…'
-                : 'Scanning the folder for Markdown files…'}
-            >
-              {treeWarmed ? 'cached · syncing…' : 'scanning…'}
+            {@const pct = treeProgress && treeProgress.dirsTotal > 0 ? Math.min(99, Math.round((treeProgress.dirsScanned / treeProgress.dirsTotal) * 100)) : 0}
+            <span class="tree-sync-status">
+              <span
+                class="tree-scanning"
+                title={treeProgress
+                  ? `${treeWarmed ? 'Syncing' : 'Scanning'}: ${treeProgress.currentDir || 'vault root'} (${treeProgress.dirsScanned}/${treeProgress.dirsTotal} folders, ${treeProgress.filesScanned.toLocaleString()} files)`
+                  : (treeWarmed
+                    ? 'Loaded from .burley/tree-cache.bin — reconciling changes in the background…'
+                    : 'Scanning the folder for Markdown files…')}
+              >
+                {#if treeProgress && treeProgress.dirsTotal > 0}
+                  {treeWarmed ? 'syncing' : 'scanning'} {treeProgress.dirsScanned}/{treeProgress.dirsTotal} ({pct}%)
+                {:else}
+                  {treeWarmed ? 'cached · syncing…' : 'scanning…'}
+                {/if}
+              </span>
+              {#if treeProgress && treeProgress.dirsTotal > 0}
+                <span class="tree-progress-bar" aria-hidden="true">
+                  <span class="tree-progress-fill" style={`width: ${pct}%`}></span>
+                </span>
+              {/if}
+              <button
+                type="button"
+                class="tree-cancel-btn"
+                title="Stop syncing (keeps progress so far)"
+                aria-label="Stop syncing"
+                onclick={() => void cancelTreeScan()}
+              >
+                ×
+              </button>
             </span>
           {:else}
             <span title="Autosave after 1.5s of inactivity">autosave on</span>
@@ -4680,7 +4742,10 @@ import { wordDiff } from './lib/diff'
     onrundemo={() => void openVirtualDemo()}
     treeCache={treeCacheInfo}
     treeWarmed={treeWarmed}
+    treeScanning={!treeComplete || treeScanning}
+    treeProgress={treeProgress}
     onrescantree={() => void refreshTree(true)}
+    oncanceltreescan={() => void cancelTreeScan()}
     agents={sortedAllAgents}
     agentTests={agentTests}
     agentTesting={agentTesting}
@@ -6401,10 +6466,43 @@ import { wordDiff } from './lib/diff'
   .tree-status.error {
     color: var(--danger-fg);
   }
+  .tree-sync-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
   .tree-scanning {
     color: var(--accent);
     font-weight: 600;
     letter-spacing: 0.03em;
+    font-variant-numeric: tabular-nums;
+  }
+  .tree-progress-bar {
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--border-soft);
+    overflow: hidden;
+  }
+  .tree-progress-fill {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width 150ms ease;
+  }
+  .tree-cancel-btn {
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    padding: 0 3px;
+    font-size: 13px;
+    line-height: 1;
+    border-radius: 3px;
+  }
+  .tree-cancel-btn:hover {
+    color: var(--text);
+    background: var(--bg-hover);
   }
   .sidebar-foot {
     display: flex;

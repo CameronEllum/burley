@@ -29,6 +29,15 @@ export interface TreeCacheStats {
   updatedAt: number
 }
 
+export interface TreeSyncProgress {
+  dirsScanned: number
+  dirsTotal: number
+  filesScanned: number
+  currentDir?: string
+  depth: number
+  canceled?: boolean
+}
+
 export interface TreeResponse {
   tree: Entry[]
   files: FlatFile[]
@@ -38,6 +47,7 @@ export interface TreeResponse {
   done: boolean
   scanning?: boolean
   warmed?: boolean
+  progress?: TreeSyncProgress
   cache?: TreeCacheStats
   scanned?: number
   version?: number
@@ -215,6 +225,10 @@ export const api = {
       method: 'POST',
       signal,
     })
+  },
+
+  async cancelTreeScan(): Promise<TreeResponse> {
+    return request<TreeResponse>('/api/tree/cancel', { method: 'POST' })
   },
 
   async watchTreeDirs(dirs: string[]): Promise<{ watched: number; capped: boolean }> {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type AgentInfo, type AgentModelsResponse, type AgentTestResult, type AppSettings, type ReleaseInfo, type TreeCacheStats } from '../lib/api'
+  import { api, type AgentInfo, type AgentModelsResponse, type AgentTestResult, type AppSettings, type ReleaseInfo, type TreeCacheStats, type TreeSyncProgress } from '../lib/api'
   import { DARK_THEMES, LIGHT_THEMES, type DarkPalette, type LightPalette } from '../lib/theme'
   import { bugReportUrl, featureRequestUrl } from '../lib/project'
   import { formatBytes } from '../lib/paths'
@@ -21,7 +21,10 @@
     onrundemo = () => {},
     treeCache = null,
     treeWarmed = false,
+    treeScanning = false,
+    treeProgress = null,
     onrescantree = () => {},
+    oncanceltreescan = () => {},
   }: {
     settings: AppSettings
     onchange: (patch: Partial<AppSettings>) => void
@@ -39,7 +42,10 @@
     onrundemo?: () => void
     treeCache?: TreeCacheStats | null
     treeWarmed?: boolean
+    treeScanning?: boolean
+    treeProgress?: TreeSyncProgress | null
     onrescantree?: () => void
+    oncanceltreescan?: () => void
   } = $props()
 
   const bugUrl = $derived(bugReportUrl(repo, version))
@@ -329,7 +335,9 @@
             <span>
               <strong>Tree cache</strong>
               <small>
-                {#if treeWarmed}
+                {#if treeScanning && treeProgress && treeProgress.dirsTotal > 0}
+                  Syncing {treeProgress.dirsScanned.toLocaleString()} / {treeProgress.dirsTotal.toLocaleString()} folders ({Math.min(99, Math.round((treeProgress.dirsScanned / treeProgress.dirsTotal) * 100))}%)…
+                {:else if treeWarmed}
                   Warm startup from <code>.burley/tree-cache.bin</code> (reconciling in background…).
                 {:else if treeCache}
                   {treeCache.entries.toLocaleString()} files cached ({formatBytes(treeCache.bytes)}) · updated {new Date(treeCache.updatedAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })} in <code>.burley/tree-cache.bin</code>.
@@ -338,7 +346,11 @@
                 {/if}
               </small>
             </span>
-            <button type="button" class="about-button" onclick={onrescantree}>Rescan now</button>
+            {#if treeScanning}
+              <button type="button" class="about-button" onclick={oncanceltreescan}>Stop sync</button>
+            {:else}
+              <button type="button" class="about-button" onclick={onrescantree}>Rescan now</button>
+            {/if}
           </div>
           <h3>Demo</h3>
           <div class="setting-row">
