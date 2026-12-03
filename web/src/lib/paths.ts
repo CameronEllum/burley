@@ -37,7 +37,7 @@ export function isHtmlPath(filePath: string): boolean {
   return /\.(html|htm)$/i.test(filePath)
 }
 
-/** Normalize a user-typed vault path (strip quotes, expand `~/`, `\` -> `/`, strip vault root & leading `./` or `/`). */
+/** Normalize a user-typed vault path (strip quotes, `file://` URIs, expand `~/`, `\` -> `/`, strip vault root & leading `./` or `/`). */
 export function normalizeExplicitPath(raw: string, vaultRoot = '', homeDir = ''): string {
   let s = raw.trim()
   if (
@@ -45,6 +45,18 @@ export function normalizeExplicitPath(raw: string, vaultRoot = '', homeDir = '')
     ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
   ) {
     s = s.slice(1, -1).trim()
+  }
+  if (/^file:\/\//i.test(s)) {
+    s = s.replace(/^file:\/\/localhost/i, '').replace(/^file:\/\//i, '')
+    // Windows file:///D:/... -> D:/...
+    if (/^\/[A-Za-z]:[\\/]/.test(s)) {
+      s = s.slice(1)
+    }
+    try {
+      s = decodeURIComponent(s)
+    } catch {
+      /* keep raw */
+    }
   }
   s = s.replace(/\\/g, '/')
   if (homeDir && (s === '~' || s.startsWith('~/'))) {
@@ -68,6 +80,39 @@ export function normalizeExplicitPath(raw: string, vaultRoot = '', homeDir = '')
     }
   }
   return s.replace(/^(?:\.\/)+/, '').replace(/^\/+/, '')
+}
+
+/** Parse an explicit quick-open path with optional `:line` or `#heading` suffix. */
+export function parseExplicitPathTarget(
+  raw: string,
+  vaultRoot = '',
+  homeDir = '',
+): { path: string; line?: number; hash?: string } {
+  let s = raw.trim()
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.slice(1, -1).trim()
+  }
+  let hash: string | undefined
+  const hashIdx = s.indexOf('#')
+  if (hashIdx > 0) {
+    hash = s.slice(hashIdx + 1) || undefined
+    s = s.slice(0, hashIdx)
+  }
+  let line: number | undefined
+  const lineMatch = s.match(/^(.*):(\d+)$/)
+  if (lineMatch && lineMatch[1] && !/^[A-Za-z]$/.test(lineMatch[1])) {
+    s = lineMatch[1]
+    const parsed = Number.parseInt(lineMatch[2], 10)
+    if (Number.isFinite(parsed) && parsed > 0) line = parsed
+  }
+  return {
+    path: normalizeExplicitPath(s, vaultRoot, homeDir),
+    line,
+    hash,
+  }
 }
 
 /** Build a Burley app URL for opening `target` (`path` or `path#slug`) in a tab. */

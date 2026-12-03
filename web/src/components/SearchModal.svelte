@@ -3,7 +3,7 @@
   import fuzzysort from 'fuzzysort'
   import { api, type FlatFile, type SearchMatch } from '../lib/api'
   import type { OutlineItem } from '../lib/outline'
-  import { baseName, dirOf, isHtmlPath, isMarkdownPath, normalizeExplicitPath } from '../lib/paths'
+  import { baseName, dirOf, isHtmlPath, isMarkdownPath, parseExplicitPathTarget } from '../lib/paths'
   import { highlightSegments, highlightText, type PaletteCommand, type PaletteItem } from '../lib/palette'
 
   let {
@@ -34,7 +34,7 @@
     headings?: OutlineItem[]
     commands?: PaletteCommand[]
     onclose: () => void
-    onopen: (path: string, line?: number) => void
+    onopen: (path: string, line?: number, hash?: string) => void
     onheading: (line: number) => void
   } = $props()
 
@@ -97,14 +97,20 @@
       ]
     }
 
-    const explicit = normalizeExplicitPath(q, root, home)
+    const target = parseExplicitPathTarget(q, root, home)
+    const explicit = target.path
     const searchQ = explicit || q
     const results = fuzzysort.go(searchQ, files, { key: 'path', limit: 200, threshold: -50000 })
     const pinned: PaletteItem[] = []
     const others: PaletteItem[] = []
     let explicitPathAdded = ''
-    if (explicit && (isMarkdownPath(explicit) || isHtmlPath(explicit))) {
-      const existing = fileMap.get(explicit)
+    let deferredExplicit: PaletteItem | null = null
+    if (explicit) {
+      let existing = fileMap.get(explicit)
+      if (!existing) {
+        const lower = explicit.toLowerCase()
+        existing = files.find((f) => f.path.toLowerCase() === lower)
+      }
       if (existing) {
         explicitPathAdded = existing.path
         pinned.push({
@@ -115,13 +121,26 @@
           hint: recentSet.has(existing.path) ? 'Recent' : 'Exact path',
         })
       } else {
-        pinned.push({
-          kind: 'file',
-          key: `explicit:${explicit}`,
-          file: { path: explicit, name: baseName(explicit), modTime: 0, size: 0 },
-          pinned: favoriteSet.has(explicit),
-          hint: 'Open path',
-        })
+        const looksLikePath =
+          isMarkdownPath(explicit) ||
+          isHtmlPath(explicit) ||
+          explicit.includes('/') ||
+          /\.[a-zA-Z0-9]{1,10}$/.test(explicit) ||
+          q !== explicit
+        if (looksLikePath) {
+          const explicitItem: PaletteItem = {
+            kind: 'file',
+            key: `explicit:${explicit}`,
+            file: { path: explicit, name: baseName(explicit), modTime: 0, size: 0 },
+            pinned: favoriteSet.has(explicit),
+            hint: 'Open path',
+          }
+          if (explicit.includes('/') || q !== explicit || results.length === 0) {
+            pinned.push(explicitItem)
+          } else {
+            deferredExplicit = explicitItem
+          }
+        }
       }
     }
     for (const result of results) {
@@ -137,6 +156,9 @@
       if (item.pinned) pinned.push(item)
       else others.push(item)
       if (pinned.length >= 50 && others.length >= 50) break
+    }
+    if (deferredExplicit) {
+      others.push(deferredExplicit)
     }
     return [...pinned.slice(0, 50), ...others.slice(0, 50)]
   })
@@ -253,15 +275,18 @@
 
   function activate(item: PaletteItem, newTab = false) {
     if (item.kind === 'file') {
+      const target = mode === 'files' && query ? parseExplicitPathTarget(query, root, home) : null
+      const line = target && target.path.toLowerCase() === item.file.path.toLowerCase() ? target.line : undefined
+      const hash = target && target.path.toLowerCase() === item.file.path.toLowerCase() ? target.hash : undefined
       if (newTab) {
         const url = new URL(window.location.href)
         url.searchParams.set('file', item.file.path)
-        url.hash = ''
+        url.hash = hash ? `#${hash}` : ''
         window.open(url.toString(), '_blank', 'noopener')
         onclose()
         return
       }
-      onopen(item.file.path)
+      onopen(item.file.path, line, hash)
       return
     }
     if (item.kind === 'heading') {
@@ -303,7 +328,7 @@
     }
     if (event.key === 'Enter') {
       event.preventDefault()
-      const item = items[selectedIndex]
+      const item = items[selectedIndex] ?? items[0]
       if (item) activate(item, mod)
     }
   }
@@ -333,6 +358,9 @@
         autocomplete="off"
         placeholder="Search files by path... (@ headings, > commands, ? content)"
         bind:value={rawQuery}
+        oninput={() => {
+          selectedIndex = 0
+        }}
         onkeydown={onKeydown}
       />
       {#if rawQuery}

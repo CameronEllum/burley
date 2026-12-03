@@ -1278,6 +1278,17 @@ import { wordDiff } from './lib/diff'
     loadingFile = true
     try {
       const data = await api.file(path)
+      if (!data.path.startsWith('_demo/') && !files.some((f) => f.path === data.path)) {
+        const opened: FlatFile = {
+          path: data.path,
+          name: baseName(data.path),
+          modTime: data.modTime,
+          size: data.content.length,
+        }
+        insertTreeNode(tree, opened)
+        files.push(opened)
+        files.sort((a, b) => a.path.toLowerCase().localeCompare(b.path.toLowerCase()))
+      }
       applyFile(data, line, options.hash)
       if (!path.startsWith('_demo/')) localStorage.setItem(LAST_PATH_KEY, path)
       const mode = options.history ?? 'push'
@@ -4332,9 +4343,9 @@ import { wordDiff } from './lib/diff'
     headings={outline}
     commands={paletteCommands}
     onclose={closeSearch}
-    onopen={(path, line) => {
+    onopen={(path, line, hash) => {
       closeSearch()
-      void openFile(path, line)
+      void openFile(path, line, { hash })
     }}
     onheading={(line) => {
       closeSearch()
