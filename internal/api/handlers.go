@@ -320,6 +320,31 @@ func (s *server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 
 	data, err := s.vault.Read(r.Context(), p)
 	if err != nil {
+		if errors.Is(err, vault.ErrInvalidPath) && !includeAssets {
+			if rawVault, ok := s.vault.(interface {
+				OpenRaw(context.Context, string) (*os.File, os.FileInfo, string, error)
+			}); ok {
+				f, info, clean, rawErr := rawVault.OpenRaw(r.Context(), p)
+				if rawErr != nil {
+					if errors.Is(rawErr, vault.ErrNotFound) {
+						s.deleteTreeEntries(p)
+					}
+					vaultError(w, rawErr)
+					return
+				}
+				defer f.Close()
+				base := path.Base(clean)
+				contentType := mime.TypeByExtension(path.Ext(clean))
+				if contentType == "" {
+					contentType = "application/octet-stream"
+				}
+				w.Header().Set("Content-Type", contentType)
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				w.Header().Set("Content-Disposition", `attachment; filename="`+sanitizeDownloadFilename(base)+`"`)
+				http.ServeContent(w, r, base, info.ModTime(), f)
+				return
+			}
+		}
 		if errors.Is(err, vault.ErrNotFound) {
 			s.deleteTreeEntries(p)
 		}

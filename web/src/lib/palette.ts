@@ -26,6 +26,13 @@ export type PaletteItem =
       hint?: string
     }
   | {
+      kind: 'download'
+      key: string
+      path: string
+      name: string
+      hint?: string
+    }
+  | {
       kind: 'heading'
       key: string
       heading: OutlineItem

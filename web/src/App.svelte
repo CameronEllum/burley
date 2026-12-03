@@ -1306,6 +1306,27 @@ import { wordDiff } from './lib/diff'
     }
   }
 
+  async function downloadPath(path: string) {
+    if (!path) return
+    const url = `/api/download?path=${encodeURIComponent(path)}`
+    try {
+      const res = await fetch(url, { method: 'HEAD' })
+      if (!res.ok) {
+        const body = await fetch(url).then((r) => r.json().catch(() => null)).catch(() => null)
+        flash(body?.error ?? `Cannot download ${path} (${res.status})`, true)
+        return
+      }
+      const a = document.createElement('a')
+      a.href = url
+      a.download = baseName(path)
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err), true)
+    }
+  }
+
   let fileCheckInFlight = false
   let talkEditStreaming = false
   let currentAssetsStamp = ''
@@ -4346,6 +4367,10 @@ import { wordDiff } from './lib/diff'
     onopen={(path, line, hash) => {
       closeSearch()
       void openFile(path, line, { hash })
+    }}
+    ondownload={(path) => {
+      closeSearch()
+      void downloadPath(path)
     }}
     onheading={(line) => {
       closeSearch()

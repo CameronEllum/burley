@@ -743,6 +743,29 @@ func (v *LocalVault) ReadAsset(ctx context.Context, relPath string) ([]byte, str
 	return b, mimeType, nil
 }
 
+// OpenRaw opens any regular file inside the vault for raw download.
+func (v *LocalVault) OpenRaw(ctx context.Context, relPath string) (*os.File, os.FileInfo, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, "", err
+	}
+	abs, clean, err := v.resolve(relPath)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return nil, nil, "", notFoundIfNeeded(err)
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		return nil, nil, "", ErrInvalidPath
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		return nil, nil, "", notFoundIfNeeded(err)
+	}
+	return f, info, clean, nil
+}
+
 // SearchContent searches Markdown files for query. It uses ripgrep when
 // available and falls back to a pure-Go scan otherwise.
 func (v *LocalVault) SearchContent(ctx context.Context, query string, max int) ([]SearchMatch, error) {

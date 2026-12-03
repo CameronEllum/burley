@@ -20,6 +20,7 @@
     commands = [],
     onclose,
     onopen,
+    ondownload = (_path: string) => {},
     onheading,
   }: {
     initialQuery?: string
@@ -35,6 +36,7 @@
     commands?: PaletteCommand[]
     onclose: () => void
     onopen: (path: string, line?: number, hash?: string) => void
+    ondownload?: (path: string) => void
     onheading: (line: number) => void
   } = $props()
 
@@ -128,13 +130,22 @@
           /\.[a-zA-Z0-9]{1,10}$/.test(explicit) ||
           q !== explicit
         if (looksLikePath) {
-          const explicitItem: PaletteItem = {
-            kind: 'file',
-            key: `explicit:${explicit}`,
-            file: { path: explicit, name: baseName(explicit), modTime: 0, size: 0 },
-            pinned: favoriteSet.has(explicit),
-            hint: 'Open path',
-          }
+          const viewable = isMarkdownPath(explicit) || isHtmlPath(explicit)
+          const explicitItem: PaletteItem = viewable
+            ? {
+                kind: 'file',
+                key: `explicit:${explicit}`,
+                file: { path: explicit, name: baseName(explicit), modTime: 0, size: 0 },
+                pinned: favoriteSet.has(explicit),
+                hint: 'Open path',
+              }
+            : {
+                kind: 'download',
+                key: `download:${explicit}`,
+                path: explicit,
+                name: baseName(explicit),
+                hint: 'Download',
+              }
           if (explicit.includes('/') || q !== explicit || results.length === 0) {
             pinned.push(explicitItem)
           } else {
@@ -289,6 +300,10 @@
       onopen(item.file.path, line, hash)
       return
     }
+    if (item.kind === 'download') {
+      ondownload(item.path)
+      return
+    }
     if (item.kind === 'heading') {
       onheading(item.heading.line)
       return
@@ -425,6 +440,14 @@
                   </span>
                   {#if dirOf(item.file.path)}
                     <span class="file-dir">{dirOf(item.file.path)}</span>
+                  {/if}
+                  <span class="grow"></span>
+                  {#if item.hint}<span class="item-hint">{item.hint}</span>{/if}
+                {:else if item.kind === 'download'}
+                  <svg class="file-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M10 3v9.5m0 0l-3.5-3.5M10 12.5l3.5-3.5M4 15.5h12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                  <span class="file-name">{item.path}</span>
+                  {#if dirOf(item.path)}
+                    <span class="file-dir">{dirOf(item.path)}</span>
                   {/if}
                   <span class="grow"></span>
                   {#if item.hint}<span class="item-hint">{item.hint}</span>{/if}

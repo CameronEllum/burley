@@ -413,6 +413,12 @@ func TestDownloadAndFileAssets(t *testing.T) {
 	if names["report_assets/chart.png"] != "png-bytes" {
 		t.Fatalf("zip chart.png = %q (all=%v)", names["report_assets/chart.png"], names)
 	}
+
+	h.write(t, "notes/data/archive.bin", "raw-binary-payload")
+	resp, data = h.do(t, "GET", "/api/download?path=notes/data/archive.bin", nil)
+	if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Content-Disposition"), "archive.bin") || string(data) != "raw-binary-payload" {
+		t.Fatalf("download raw = %d hdr=%q body=%q", resp.StatusCode, resp.Header.Get("Content-Disposition"), data)
+	}
 }
 
 func TestPutBodyValidation(t *testing.T) {	h := newHarness(t)
