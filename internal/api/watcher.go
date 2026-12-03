@@ -320,9 +320,10 @@ func (s *server) refreshWatchedDir(relDir string) {
 		newSubByPath[f.Path] = f
 	}
 
+	var toPersist []vault.Entry
 	s.tree.mu.Lock()
-	defer s.tree.mu.Unlock()
 	if !s.tree.done || s.tree.scanning {
+		s.tree.mu.Unlock()
 		return
 	}
 
@@ -377,6 +378,12 @@ func (s *server) refreshWatchedDir(relDir string) {
 		s.tree.files = merged
 		s.tree.version++
 		s.recordTreeDeltaLocked(delta)
+		toPersist = make([]vault.Entry, len(merged))
+		copy(toPersist, merged)
+	}
+	s.tree.mu.Unlock()
+	if toPersist != nil {
+		s.persistTreeCache(toPersist)
 	}
 }
 

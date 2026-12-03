@@ -68,6 +68,7 @@ func New(v vault.Vault, staticFS fs.FS, opts Options) http.Handler {
 	mux.HandleFunc("GET /api/demo/tree", s.handleDemoTree)
 	mux.HandleFunc("GET /api/release", s.handleRelease)
 	mux.HandleFunc("GET /api/tree", s.handleTree)
+	mux.HandleFunc("POST /api/tree/cancel", s.handleCancelTreeScan)
 	mux.HandleFunc("POST /api/tree/rescan", s.handleRescanFolder)
 	mux.HandleFunc("POST /api/tree/watch", s.handleWatchTree)
 	mux.HandleFunc("GET /api/file", s.handleGetFile)
