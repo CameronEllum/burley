@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -38,6 +39,10 @@ type LocalVault struct {
 
 	rgPath    string
 	rgChecked bool
+
+	typesMu       sync.Mutex
+	cachedTypes   []string
+	cachedTypesAt time.Time
 }
 
 // NewLocalVault opens a vault rooted at root.
@@ -130,11 +135,29 @@ func notFoundIfNeeded(err error) error {
 }
 
 func (v *LocalVault) enabledFileTypes(ctx context.Context) []string {
+	v.typesMu.Lock()
+	if len(v.cachedTypes) > 0 && time.Since(v.cachedTypesAt) < 2*time.Second {
+		out := make([]string, len(v.cachedTypes))
+		copy(out, v.cachedTypes)
+		v.typesMu.Unlock()
+		return out
+	}
+	v.typesMu.Unlock()
+
+	var types []string
 	settings, _, err := v.ReadSettings(ctx)
 	if err != nil {
-		return defaultFileTypes()
+		types = defaultFileTypes()
+	} else {
+		types = normalizeFileTypes(settings.FileTypes)
 	}
-	return normalizeFileTypes(settings.FileTypes)
+
+	v.typesMu.Lock()
+	v.cachedTypes = make([]string, len(types))
+	copy(v.cachedTypes, types)
+	v.cachedTypesAt = time.Now()
+	v.typesMu.Unlock()
+	return types
 }
 
 // Tree returns the recursive directory tree of enabled files. Directories that
@@ -230,7 +253,7 @@ func (v *LocalVault) ScanDirShallowDated(ctx context.Context, relDir string) ([]
 			return nil, nil, err
 		}
 		name := de.Name()
-		if strings.HasPrefix(name, ".") {
+		if strings.HasPrefix(name, ".") || de.Type()&fs.ModeSymlink != 0 {
 			continue
 		}
 		rel := name
@@ -289,7 +312,7 @@ func (v *LocalVault) scanDir(ctx context.Context, dirAbs, relDir string, types [
 			return err
 		}
 		name := de.Name()
-		if strings.HasPrefix(name, ".") {
+		if strings.HasPrefix(name, ".") || de.Type()&fs.ModeSymlink != 0 {
 			continue
 		}
 		rel := name
@@ -340,7 +363,7 @@ func (v *LocalVault) walk(ctx context.Context, dirAbs, relDir string, types []st
 
 	for _, de := range dirents {
 		name := de.Name()
-		if strings.HasPrefix(name, ".") {
+		if strings.HasPrefix(name, ".") || de.Type()&fs.ModeSymlink != 0 {
 			continue
 		}
 		rel := name

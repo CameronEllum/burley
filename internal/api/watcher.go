@@ -284,6 +284,7 @@ func (s *server) refreshWatchedDir(relDir string) {
 		s.tree.mu.Unlock()
 		return
 	}
+	s.rebuildFilesSliceLocked()
 	for _, sub := range subdirs {
 		prefix := sub + "/"
 		hasAny := false
@@ -326,6 +327,7 @@ func (s *server) refreshWatchedDir(relDir string) {
 		s.tree.mu.Unlock()
 		return
 	}
+	s.rebuildFilesSliceLocked()
 
 	merged := make([]vault.Entry, 0, len(s.tree.files)+len(shallowByPath)+len(newSubByPath))
 	var delta treeDelta
@@ -376,6 +378,7 @@ func (s *server) refreshWatchedDir(relDir string) {
 
 	if len(delta.added) > 0 || len(delta.updated) > 0 || len(delta.removed) > 0 {
 		s.tree.files = merged
+		s.rebuildTreeIndexLocked()
 		s.tree.version++
 		s.recordTreeDeltaLocked(delta)
 		toPersist = make([]vault.Entry, len(merged))

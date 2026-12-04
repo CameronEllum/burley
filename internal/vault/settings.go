@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const settingsName = "settings.yaml"
@@ -96,7 +97,14 @@ func (v *LocalVault) WriteSettings(ctx context.Context, settings Settings) error
 	if err := os.MkdirAll(filepath.Join(v.root, favoritesDir), 0o755); err != nil {
 		return err
 	}
-	return writeFileAtomic(v.settingsPath(), []byte(settingsYAML(clean)), 0o644)
+	if err := writeFileAtomic(v.settingsPath(), []byte(settingsYAML(clean)), 0o644); err != nil {
+		return err
+	}
+	v.typesMu.Lock()
+	v.cachedTypes = nil
+	v.cachedTypesAt = time.Time{}
+	v.typesMu.Unlock()
+	return nil
 }
 
 func normalizeSettings(settings Settings) (Settings, error) {

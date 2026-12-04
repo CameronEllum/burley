@@ -42,16 +42,19 @@ type treeDelta struct {
 // runs in the background; /api/tree returns the current snapshot with a `done`
 // flag so the browser can repaint every second while large folders are walked.
 type treeState struct {
-	mu       sync.Mutex
-	files    []vault.Entry
-	done     bool
-	scanning bool
-	err      string
-	gen      int
-	version  uint64
-	deltas   []treeDelta
-	cancel   context.CancelFunc
-	progress treeSyncProgress
+	mu           sync.Mutex
+	files        []vault.Entry
+	filesByDir   map[string][]vault.Entry
+	dirsByParent map[string]map[string]struct{}
+	filesDirty   bool
+	done         bool
+	scanning     bool
+	err          string
+	gen          int
+	version      uint64
+	deltas       []treeDelta
+	cancel       context.CancelFunc
+	progress     treeSyncProgress
 
 	bgEnabled       bool
 	bgLoopStop      context.CancelFunc
@@ -63,6 +66,7 @@ type treeState struct {
 	cacheEntries    int
 	cacheDirty      bool
 	lastPersist     time.Time
+	persistMu       sync.Mutex
 }
 
 type treeCacheVault interface {
@@ -88,10 +92,55 @@ func (s *server) persistTreeCache(files []vault.Entry) {
 	s.tree.cacheEntries = len(snapshot)
 	s.tree.mu.Unlock()
 	go func() {
+		s.tree.persistMu.Lock()
+		defer s.tree.persistMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = cv.WriteTreeCache(ctx, snapshot)
 	}()
+}
+
+func (s *server) rebuildTreeIndexLocked() {
+	byDir := make(map[string][]vault.Entry)
+	dirsByParent := make(map[string]map[string]struct{})
+	for _, f := range s.tree.files {
+		pDir := parentRelDir(f.Path)
+		byDir[pDir] = append(byDir[pDir], f)
+		// Register ancestor directory edges so pruning deleted subdirs is O(1).
+		cur := pDir
+		for cur != "" {
+			parent := parentRelDir(cur)
+			set := dirsByParent[parent]
+			if set == nil {
+				set = make(map[string]struct{})
+				dirsByParent[parent] = set
+			}
+			if _, exists := set[cur]; exists {
+				break
+			}
+			set[cur] = struct{}{}
+			cur = parent
+		}
+	}
+	s.tree.filesByDir = byDir
+	s.tree.dirsByParent = dirsByParent
+	s.tree.filesDirty = false
+}
+
+func (s *server) rebuildFilesSliceLocked() {
+	if !s.tree.filesDirty {
+		return
+	}
+	total := 0
+	for _, list := range s.tree.filesByDir {
+		total += len(list)
+	}
+	flat := make([]vault.Entry, 0, total)
+	for _, list := range s.tree.filesByDir {
+		flat = append(flat, list...)
+	}
+	s.tree.files = flat
+	s.tree.filesDirty = false
 }
 
 func (s *server) currentTreeCacheStats() *treeCacheStats {
@@ -129,49 +178,18 @@ func (s *server) handleTree(w http.ResponseWriter, r *http.Request) {
 	refresh := r.URL.Query().Get("refresh") == "1"
 	startedNow := s.startTreeScan(refresh)
 
-	files, done, scanning, errMsg := s.treeSnapshot()
 	if !refresh {
 		if sinceStr := r.URL.Query().Get("since"); sinceStr != "" {
 			if since, err := strconv.ParseUint(sinceStr, 10, 64); err == nil && since != 0 {
-				if curVer, delta, status := s.treeDeltaSince(since); status == "unchanged" {
-					payload := map[string]any{
-						"unchanged": true,
-						"version":   curVer,
-						"done":      done,
-						"scanning":  scanning,
-						"warmed":    s.isWarmed(),
-					}
-					if p := s.treeProgressSnapshot(scanning); p != nil {
-						payload["progress"] = p
-					}
-					if stats := s.currentTreeCacheStats(); stats != nil {
-						payload["cache"] = stats
-					}
-					writeJSON(w, http.StatusOK, payload)
-					return
-				} else if status == "delta" {
-					payload := map[string]any{
-						"delta":    true,
-						"version":  curVer,
-						"added":    toFlatFiles(delta.added),
-						"updated":  toFlatFiles(delta.updated),
-						"removed":  delta.removed,
-						"done":     done,
-						"scanning": scanning,
-						"warmed":   s.isWarmed(),
-					}
-					if p := s.treeProgressSnapshot(scanning); p != nil {
-						payload["progress"] = p
-					}
-					if stats := s.currentTreeCacheStats(); stats != nil {
-						payload["cache"] = stats
-					}
-					writeJSON(w, http.StatusOK, payload)
+				if resp, ok := s.treeSinceResponse(since); ok {
+					writeJSON(w, http.StatusOK, resp)
 					return
 				}
 			}
 		}
 	}
+
+	files, done, scanning, errMsg := s.treeSnapshot()
 	if (len(files) == 0 || startedNow) && scanning && !done {
 		deadline := time.Now().Add(300 * time.Millisecond)
 		for time.Now().Before(deadline) {
@@ -184,6 +202,53 @@ func (s *server) handleTree(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.writeTreeSnapshot(w, files, done, scanning, errMsg)
+}
+
+func (s *server) treeSinceResponse(since uint64) (map[string]any, bool) {
+	s.tree.mu.Lock()
+	curVer, delta, status := s.treeDeltaSinceLocked(since)
+	if status == "full" {
+		s.tree.mu.Unlock()
+		return nil, false
+	}
+	done := s.tree.done
+	scanning := s.tree.scanning
+	warmed := s.tree.warmedFromCache && !s.tree.done
+	var progress *treeSyncProgress
+	if scanning || s.tree.progress.Canceled || s.tree.progress.DirsTotal > 0 {
+		p := s.tree.progress
+		progress = &p
+	}
+	s.tree.mu.Unlock()
+
+	var payload map[string]any
+	if status == "unchanged" {
+		payload = map[string]any{
+			"unchanged": true,
+			"version":   curVer,
+			"done":      done,
+			"scanning":  scanning,
+			"warmed":    warmed,
+		}
+	} else {
+		payload = map[string]any{
+			"delta":    true,
+			"version":  curVer,
+			"added":    toFlatFiles(delta.added),
+			"updated":  toFlatFiles(delta.updated),
+			"removed":  delta.removed,
+			"done":     done,
+			"scanning": scanning,
+			"warmed":   warmed,
+		}
+	}
+	if progress != nil {
+		payload["progress"] = progress
+	}
+	if stats := s.currentTreeCacheStats(); stats != nil {
+		payload["cache"] = stats
+	}
+	return payload, true
 }
 
 func (s *server) isWarmed() bool {
@@ -222,11 +287,14 @@ func (s *server) handleCancelTreeScan(w http.ResponseWriter, r *http.Request) {
 		s.tree.progress.CurrentDir = ""
 		s.tree.gen++
 	}
-	if s.tree.cacheDirty && len(s.tree.files) > 0 {
-		toPersist = make([]vault.Entry, len(s.tree.files))
-		copy(toPersist, s.tree.files)
-		s.tree.cacheDirty = false
-		s.tree.lastPersist = time.Now()
+	if s.tree.cacheDirty {
+		s.rebuildFilesSliceLocked()
+		if len(s.tree.files) > 0 {
+			toPersist = make([]vault.Entry, len(s.tree.files))
+			copy(toPersist, s.tree.files)
+			s.tree.cacheDirty = false
+			s.tree.lastPersist = time.Now()
+		}
 	}
 	s.tree.mu.Unlock()
 	if toPersist != nil {
@@ -299,6 +367,10 @@ func (s *server) recordTreeDeltaLocked(delta treeDelta) {
 func (s *server) treeDeltaSince(since uint64) (uint64, treeDelta, string) {
 	s.tree.mu.Lock()
 	defer s.tree.mu.Unlock()
+	return s.treeDeltaSinceLocked(since)
+}
+
+func (s *server) treeDeltaSinceLocked(since uint64) (uint64, treeDelta, string) {
 	if since == s.tree.version {
 		return s.tree.version, treeDelta{}, "unchanged"
 	}
@@ -409,6 +481,7 @@ func (s *server) handleRescanFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	var toPersist []vault.Entry
 	s.tree.mu.Lock()
+	s.rebuildFilesSliceLocked()
 	kept := make([]vault.Entry, 0, len(s.tree.files)+len(updated))
 	var delta treeDelta
 	for _, cur := range s.tree.files {
@@ -434,6 +507,7 @@ func (s *server) handleRescanFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(delta.added) > 0 || len(delta.updated) > 0 || len(delta.removed) > 0 {
 		s.tree.files = kept
+		s.rebuildTreeIndexLocked()
 		s.tree.version++
 		s.recordTreeDeltaLocked(delta)
 		s.tree.lastPersist = time.Now()
@@ -506,11 +580,17 @@ func (s *server) startTreeScan(refresh bool) bool {
 		s.tree.bgScanStop()
 		s.tree.bgScanStop = nil
 	}
-	coldStart := len(s.tree.files) == 0
+	coldStart := len(s.tree.files) == 0 && len(s.tree.filesByDir) == 0
 	if coldStart {
 		s.tree.files = nil
+		s.tree.filesByDir = make(map[string][]vault.Entry)
+		s.tree.dirsByParent = make(map[string]map[string]struct{})
+		s.tree.filesDirty = false
 		s.tree.deltas = nil
 		s.tree.version++
+	} else {
+		s.rebuildFilesSliceLocked()
+		s.rebuildTreeIndexLocked()
 	}
 	s.tree.done = false
 	s.tree.scanning = true
@@ -607,6 +687,8 @@ func (s *server) runDatedScan(ctx context.Context, sv shallowDatedVault, gen int
 							levelMu.Lock()
 							rootErr = err
 							levelMu.Unlock()
+						} else if !isBackground {
+							s.markSkippedDirScanned(gen, dir.Path, depth)
 						}
 						continue
 					}
@@ -640,6 +722,16 @@ func (s *server) runDatedScan(ctx context.Context, sv shallowDatedVault, gen int
 	s.finishDatedScan(gen, isBackground, ctx, rootErr)
 }
 
+func (s *server) markSkippedDirScanned(gen int, relDir string, depth int) {
+	s.tree.mu.Lock()
+	if gen == s.tree.gen {
+		s.tree.progress.DirsScanned++
+		s.tree.progress.CurrentDir = relDir
+		s.tree.progress.Depth = depth
+	}
+	s.tree.mu.Unlock()
+}
+
 func (s *server) reconcileScannedDir(gen int, isBackground bool, relDir string, dirFiles []vault.Entry, subdirs []vault.DirEntry, depth int) bool {
 	subdirSet := make(map[string]struct{}, len(subdirs))
 	for _, sub := range subdirs {
@@ -660,40 +752,61 @@ func (s *server) reconcileScannedDir(gen int, isBackground bool, relDir string, 
 		s.tree.mu.Unlock()
 		return false
 	}
+	if s.tree.filesByDir == nil {
+		s.rebuildTreeIndexLocked()
+	}
 
-	merged := make([]vault.Entry, 0, len(s.tree.files)+len(dirFiles))
 	var delta treeDelta
-	for _, cur := range s.tree.files {
-		if parentRelDir(cur.Path) == relDir {
-			if next, ok := dirFileByPath[cur.Path]; ok {
-				if next.ModTime != cur.ModTime || next.Size != cur.Size || next.Name != cur.Name {
-					merged = append(merged, next)
-					delta.updated = append(delta.updated, next)
-				} else {
-					merged = append(merged, cur)
-				}
-				delete(dirFileByPath, cur.Path)
+	existingDirFiles := s.tree.filesByDir[relDir]
+	nextDirFiles := make([]vault.Entry, 0, len(dirFiles))
+	for _, cur := range existingDirFiles {
+		if next, ok := dirFileByPath[cur.Path]; ok {
+			if next.ModTime != cur.ModTime || next.Size != cur.Size || next.Name != cur.Name {
+				nextDirFiles = append(nextDirFiles, next)
+				delta.updated = append(delta.updated, next)
 			} else {
-				delta.removed = append(delta.removed, cur.Path)
+				nextDirFiles = append(nextDirFiles, cur)
 			}
-			continue
+			delete(dirFileByPath, cur.Path)
+		} else {
+			delta.removed = append(delta.removed, cur.Path)
 		}
-		if isUnderRelDir(cur.Path, relDir) {
-			childSub := immediateChildSubdir(relDir, cur.Path)
-			if _, exists := subdirSet[childSub]; !exists {
-				delta.removed = append(delta.removed, cur.Path)
-				continue
-			}
-		}
-		merged = append(merged, cur)
 	}
 	for _, added := range dirFileByPath {
-		merged = append(merged, added)
+		nextDirFiles = append(nextDirFiles, added)
 		delta.added = append(delta.added, added)
+	}
+	if len(nextDirFiles) == 0 {
+		delete(s.tree.filesByDir, relDir)
+	} else {
+		s.tree.filesByDir[relDir] = nextDirFiles
+	}
+
+	// Prune any previously-cached child subdirectories that no longer exist on disk.
+	if prevChildren := s.tree.dirsByParent[relDir]; len(prevChildren) > 0 {
+		for childDir := range prevChildren {
+			if _, exists := subdirSet[childDir]; !exists {
+				s.pruneSubtreeLocked(childDir, &delta)
+				delete(prevChildren, childDir)
+			}
+		}
+		if len(prevChildren) == 0 {
+			delete(s.tree.dirsByParent, relDir)
+		}
+	}
+	if len(subdirSet) > 0 {
+		curSet := s.tree.dirsByParent[relDir]
+		if curSet == nil {
+			curSet = make(map[string]struct{}, len(subdirSet))
+			s.tree.dirsByParent[relDir] = curSet
+		}
+		for sub := range subdirSet {
+			curSet[sub] = struct{}{}
+		}
 	}
 
 	if len(delta.added) > 0 || len(delta.updated) > 0 || len(delta.removed) > 0 {
-		s.tree.files = merged
+		s.tree.filesDirty = true
 		s.tree.version++
 		s.recordTreeDeltaLocked(delta)
 		s.tree.cacheDirty = true
@@ -708,6 +821,7 @@ func (s *server) reconcileScannedDir(gen int, isBackground bool, relDir string, 
 	}
 
 	if s.tree.cacheDirty && time.Since(s.tree.lastPersist) >= cachePersistInterval {
+		s.rebuildFilesSliceLocked()
 		toPersist = make([]vault.Entry, len(s.tree.files))
 		copy(toPersist, s.tree.files)
 		s.tree.cacheDirty = false
@@ -721,6 +835,21 @@ func (s *server) reconcileScannedDir(gen int, isBackground bool, relDir string, 
 	return true
 }
 
+func (s *server) pruneSubtreeLocked(dir string, delta *treeDelta) {
+	if files := s.tree.filesByDir[dir]; len(files) > 0 {
+		for _, f := range files {
+			delta.removed = append(delta.removed, f.Path)
+		}
+		delete(s.tree.filesByDir, dir)
+	}
+	if children := s.tree.dirsByParent[dir]; len(children) > 0 {
+		for child := range children {
+			s.pruneSubtreeLocked(child, delta)
+		}
+		delete(s.tree.dirsByParent, dir)
+	}
+}
+
 func (s *server) finishDatedScan(gen int, isBackground bool, ctx context.Context, err error) {
 	var toPersist []vault.Entry
 	s.tree.mu.Lock()
@@ -730,6 +859,7 @@ func (s *server) finishDatedScan(gen int, isBackground bool, ctx context.Context
 	}
 	if isBackground {
 		if s.tree.bgEnabled && !s.tree.scanning && s.tree.done && s.tree.cacheDirty {
+			s.rebuildFilesSliceLocked()
 			toPersist = make([]vault.Entry, len(s.tree.files))
 			copy(toPersist, s.tree.files)
 			s.tree.cacheDirty = false
@@ -759,6 +889,7 @@ func (s *server) finishDatedScan(gen int, isBackground bool, ctx context.Context
 		s.tree.progress.CurrentDir = ""
 	}
 
+	s.rebuildFilesSliceLocked()
 	if s.tree.cacheDirty || (ctx.Err() == nil && err == nil && s.tree.cacheEntries == 0 && len(s.tree.files) > 0) {
 		toPersist = make([]vault.Entry, len(s.tree.files))
 		copy(toPersist, s.tree.files)
@@ -859,6 +990,7 @@ func (s *server) finishTreeScan(gen int, ctx context.Context, err error) {
 func (s *server) treeSnapshot() ([]vault.Entry, bool, bool, string) {
 	s.tree.mu.Lock()
 	defer s.tree.mu.Unlock()
+	s.rebuildFilesSliceLocked()
 	files := make([]vault.Entry, len(s.tree.files))
 	copy(files, s.tree.files)
 	sort.Slice(files, func(i, j int) bool {
@@ -1083,6 +1215,7 @@ func (s *server) renameTreeEntries(fromPath, toPath string) {
 
 	var toPersist []vault.Entry
 	s.tree.mu.Lock()
+	s.rebuildFilesSliceLocked()
 	if len(s.tree.files) == 0 {
 		s.tree.mu.Unlock()
 		return
@@ -1107,6 +1240,7 @@ func (s *server) renameTreeEntries(fromPath, toPath string) {
 		}
 	}
 	if len(delta.added) > 0 || len(delta.removed) > 0 {
+		s.rebuildTreeIndexLocked()
 		s.tree.version++
 		s.recordTreeDeltaLocked(delta)
 		s.tree.lastPersist = time.Now()
@@ -1130,6 +1264,7 @@ func (s *server) deleteTreeEntries(targetPath string) {
 
 	var toPersist []vault.Entry
 	s.tree.mu.Lock()
+	s.rebuildFilesSliceLocked()
 	if len(s.tree.files) == 0 {
 		s.tree.mu.Unlock()
 		return
@@ -1146,6 +1281,7 @@ func (s *server) deleteTreeEntries(targetPath string) {
 	}
 	s.tree.files = kept
 	if len(delta.removed) > 0 {
+		s.rebuildTreeIndexLocked()
 		s.tree.version++
 		s.recordTreeDeltaLocked(delta)
 		s.tree.lastPersist = time.Now()
