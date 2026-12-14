@@ -124,11 +124,12 @@
         })
       } else {
         const looksLikePath =
-          isMarkdownPath(explicit) ||
-          isHtmlPath(explicit) ||
-          explicit.includes('/') ||
-          /\.[a-zA-Z0-9]{1,10}$/.test(explicit) ||
-          q !== explicit
+          !explicit.endsWith('/') &&
+          (isMarkdownPath(explicit) ||
+            isHtmlPath(explicit) ||
+            explicit.includes('/') ||
+            /\.[a-zA-Z0-9_-]{1,16}$/.test(explicit) ||
+            q !== explicit)
         if (looksLikePath) {
           const viewable = isMarkdownPath(explicit) || isHtmlPath(explicit)
           const explicitItem: PaletteItem = viewable
@@ -146,7 +147,7 @@
                 name: baseName(explicit),
                 hint: 'Download',
               }
-          if (explicit.includes('/') || q !== explicit || results.length === 0) {
+          if (!viewable || explicit.includes('/') || q !== explicit || results.length === 0) {
             pinned.push(explicitItem)
           } else {
             deferredExplicit = explicitItem
@@ -445,7 +446,7 @@
                   {#if item.hint}<span class="item-hint">{item.hint}</span>{/if}
                 {:else if item.kind === 'download'}
                   <svg class="file-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M10 3v9.5m0 0l-3.5-3.5M10 12.5l3.5-3.5M4 15.5h12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
-                  <span class="file-name">{item.path}</span>
+                  <span class="file-name">{item.name}</span>
                   {#if dirOf(item.path)}
                     <span class="file-dir">{dirOf(item.path)}</span>
                   {/if}
