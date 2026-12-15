@@ -60,8 +60,9 @@ the compiled frontend, so deployment is a single executable.
 - **Highlighted code blocks:** fenced code renders with highlight.js colors;
   editing the raw fence switches to a monospace source style.
 - **Image paste & drop:** paste a screenshot or drop an image file into the
-  editor and Burley stores it in `<note>_assets/` next to the note, inserting a
-  relative `![](…)` reference at the caret.
+  editor and Burley stores it in `assets/` next to the note (reusing an
+  existing `<note>_assets/` folder if no `assets/` directory is present),
+  inserting a relative `![](…)` reference at the caret.
 - **Folder scoping:** right-click a folder in the tree and choose **Scope to
   here** to restrict the browser to that subtree; **Unscope** returns to the
   whole vault. The scope survives reloads.

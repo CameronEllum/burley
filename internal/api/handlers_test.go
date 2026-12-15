@@ -204,7 +204,7 @@ func TestUploadAssetEndpoint(t *testing.T) {
 	if err := json.Unmarshal(data, &uploaded); err != nil {
 		t.Fatal(err)
 	}
-	if uploaded.Path != "notes/a_assets/pasted.png" || uploaded.Ref != "a_assets/pasted.png" {
+	if uploaded.Path != "notes/assets/pasted.png" || uploaded.Ref != "assets/pasted.png" {
 		t.Fatalf("uploaded = %+v", uploaded)
 	}
 	assetResp, err := h.srv.Client().Get(h.srv.URL + uploaded.URL)

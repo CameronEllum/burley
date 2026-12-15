@@ -26,8 +26,9 @@ var imageExtByMime = map[string]string{
 	"image/bmp":  ".bmp",
 }
 
-// SaveAsset writes an uploaded image to "<note>_assets/" beside the note and
-// returns the vault-relative path of the new file.
+// SaveAsset writes an uploaded image to a sibling "assets/" folder (reusing an
+// existing "<note>_assets/" folder if no "assets/" directory exists, and creating
+// "assets/" otherwise) and returns the vault-relative path of the new file.
 func (v *LocalVault) SaveAsset(ctx context.Context, notePath, filename string, data []byte, mimeType string) (string, error) {
 	if len(data) == 0 {
 		return "", ErrInvalidPath
@@ -48,8 +49,7 @@ func (v *LocalVault) SaveAsset(ctx context.Context, notePath, filename string, d
 	}
 
 	noteBase := strings.TrimSuffix(path.Base(cleanNote), path.Ext(cleanNote))
-	folder := noteBase + "_assets"
-	assetsDir := filepath.Join(filepath.Dir(noteAbs), folder)
+	assetsDir := resolveAssetDir(filepath.Dir(noteAbs), noteBase)
 	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
 		return "", err
 	}
@@ -70,6 +70,46 @@ func (v *LocalVault) SaveAsset(ctx context.Context, notePath, filename string, d
 		return "", err
 	}
 	return filepath.ToSlash(rel), nil
+}
+
+// resolveAssetDir picks the asset directory beside a note:
+//  1. an existing sibling "assets/" directory (case-insensitive, preserving on-disk casing),
+//  2. an existing sibling "<noteBase>_assets/" directory,
+//  3. a new sibling "assets/" directory (falling back to "<noteBase>_assets/" if a non-directory blocks "assets").
+func resolveAssetDir(noteDirAbs, noteBase string) string {
+	if entries, err := os.ReadDir(noteDirAbs); err == nil {
+		caseMatch := ""
+		for _, entry := range entries {
+			if !strings.EqualFold(entry.Name(), "assets") {
+				continue
+			}
+			candidate := filepath.Join(noteDirAbs, entry.Name())
+			info, statErr := os.Stat(candidate)
+			if statErr != nil || !info.IsDir() {
+				continue
+			}
+			if entry.Name() == "assets" {
+				return candidate
+			}
+			if caseMatch == "" {
+				caseMatch = candidate
+			}
+		}
+		if caseMatch != "" {
+			return caseMatch
+		}
+	}
+
+	noteAssetsDir := filepath.Join(noteDirAbs, noteBase+"_assets")
+	if info, err := os.Stat(noteAssetsDir); err == nil && info.IsDir() {
+		return noteAssetsDir
+	}
+
+	defaultDir := filepath.Join(noteDirAbs, "assets")
+	if info, err := os.Stat(defaultDir); err == nil && !info.IsDir() {
+		return noteAssetsDir
+	}
+	return defaultDir
 }
 
 func sanitizeAssetBase(filename string) string {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -19,7 +18,7 @@ func TestSaveAsset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveAsset: %v", err)
 	}
-	if rel != "notes/analysis_assets/screenshot-2026.png" {
+	if rel != "notes/assets/screenshot-2026.png" {
 		t.Fatalf("rel = %q", rel)
 	}
 	full := filepath.Join(dir, filepath.FromSlash(rel))
@@ -33,7 +32,7 @@ func TestSaveAsset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rel2 != "notes/analysis_assets/screenshot-2026-1.png" {
+	if rel2 != "notes/assets/screenshot-2026-1.png" {
 		t.Fatalf("second rel = %q", rel2)
 	}
 
@@ -48,14 +47,65 @@ func TestSaveAsset(t *testing.T) {
 	}
 }
 
-func TestAssetFolderUsesNoteName(t *testing.T) {
-	v, dir := newTestVault(t)
-	writeFile(t, dir, "notes/deep/run-1.md", "# Run\n")
-	rel, err := v.SaveAsset(context.Background(), "notes/deep/run-1.md", "plot.png", []byte("png"), "image/png")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(rel, "notes/deep/run-1_assets/") {
-		t.Fatalf("asset path = %q, want run-1_assets", rel)
-	}
+func TestSaveAssetFolderResolution(t *testing.T) {
+	ctx := context.Background()
+	data := []byte("png")
+
+	t.Run("creates sibling assets when neither folder exists", func(t *testing.T) {
+		v, dir := newTestVault(t)
+		writeFile(t, dir, "notes/deep/run-1.md", "# Run\n")
+		rel, err := v.SaveAsset(ctx, "notes/deep/run-1.md", "plot.png", data, "image/png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rel != "notes/deep/assets/plot.png" {
+			t.Fatalf("asset path = %q, want notes/deep/assets/plot.png", rel)
+		}
+	})
+
+	t.Run("reuses existing note_assets when sibling assets does not exist", func(t *testing.T) {
+		v, dir := newTestVault(t)
+		writeFile(t, dir, "notes/deep/run-1.md", "# Run\n")
+		if err := os.MkdirAll(filepath.Join(dir, "notes/deep/run-1_assets"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rel, err := v.SaveAsset(ctx, "notes/deep/run-1.md", "plot.png", data, "image/png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rel != "notes/deep/run-1_assets/plot.png" {
+			t.Fatalf("asset path = %q, want notes/deep/run-1_assets/plot.png", rel)
+		}
+	})
+
+	t.Run("prefers sibling assets over existing note_assets", func(t *testing.T) {
+		v, dir := newTestVault(t)
+		writeFile(t, dir, "notes/deep/run-1.md", "# Run\n")
+		if err := os.MkdirAll(filepath.Join(dir, "notes/deep/Assets"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "notes/deep/run-1_assets"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rel, err := v.SaveAsset(ctx, "notes/deep/run-1.md", "plot.png", data, "image/png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rel != "notes/deep/Assets/plot.png" {
+			t.Fatalf("asset path = %q, want notes/deep/Assets/plot.png", rel)
+		}
+	})
+
+	t.Run("falls back to note_assets when a regular file named assets exists", func(t *testing.T) {
+		v, dir := newTestVault(t)
+		writeFile(t, dir, "notes/deep/run-1.md", "# Run\n")
+		writeFile(t, dir, "notes/deep/assets", "not a dir")
+		rel, err := v.SaveAsset(ctx, "notes/deep/run-1.md", "plot.png", data, "image/png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rel != "notes/deep/run-1_assets/plot.png" {
+			t.Fatalf("asset path = %q, want notes/deep/run-1_assets/plot.png", rel)
+		}
+	})
 }
